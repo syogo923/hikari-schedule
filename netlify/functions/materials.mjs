@@ -2,6 +2,7 @@ import { getStore } from '@netlify/blobs';
 
 const STORE = 'hikari-portal';
 const KEY = 'materials-v1';
+const SCHEMA_VERSION = 2;
 
 const reply = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -31,12 +32,17 @@ export default async (request) => {
 
     if (request.method === 'PUT' || request.method === 'POST') {
       const body = await request.json();
+      // Old clients discard purchase-unit metadata when editing a master record.
+      // GET remains backward compatible, but an old tab must refresh before writing.
+      if (body?.schemaVersion !== SCHEMA_VERSION) {
+        return reply({ error: '材料マスタの仕様が更新されました。光ポータルを再読み込みしてから保存してください。' }, 409);
+      }
       if (!Array.isArray(body?.materials)) {
         return reply({ error: '材料データの形式が正しくありません。' }, 400);
       }
 
       const data = {
-        version: 1,
+        version: SCHEMA_VERSION,
         updatedAt: new Date().toISOString(),
         materials: body.materials
       };

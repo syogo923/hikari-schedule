@@ -16,10 +16,65 @@
   const qty = (value, label = '数量') => requiredNumber(value, label, { min: 1, max: 1e6, integer: true });
   const positive = (value, label) => requiredNumber(value, label, { min: 0.000001, max: 1e7 });
   const price = value => requiredNumber(value, '単価');
+  // Uniform rectangular grids, tested in both orientations. Not a mixed-orientation nesting solver.
+  const countFit = (space, size, gap) => Math.max(0, Math.floor((space + gap) / (size + gap) + 1e-9));
+  const displayNumber = (n, digits=3) => n.toLocaleString('ja-JP', {maximumFractionDigits:digits});
+  function rollLayout(row, units, rollLength) {
+    const width = positive(row.rollWidth, 'ロール幅');
+    const h = positive(row.partH, '使用部分の縦寸法'), w = positive(row.partW, '使用部分の横寸法');
+    const gap = requiredNumber(row.gap, '製品間隔', {max:1e6});
+    const sides = requiredNumber(row.sideMargin, '左右の余白', {max:1e6});
+    const ends = requiredNumber(row.endMargin, '前後の余白', {max:1e6});
+    const loss = requiredNumber(row.loss, '材料ロス率', {max:95});
+    const choices = [];
+    function candidate(rotated, across, along) {
+      const columns = countFit(width - 2*sides, across, gap);
+      const rowsPerRoll = countFit(rollLength*1000 - 2*ends, along, gap);
+      if (!columns || !rowsPerRoll) return;
+      const rows = Math.ceil(units/columns);
+      const rolls = Math.ceil(rows/rowsPerRoll);
+      // Each roll needs its own start/end margins; gaps occur only between rows on the same roll.
+      const used = (rows*along + (rows-rolls)*gap + rolls*2*ends)/1000;
+      choices.push({rotated, columns, rows, rolls, used, billed:used/(1-loss/100)});
+    }
+    if (row.rotation !== 'rotated') candidate(false,w,h);
+    if (row.rotation !== 'normal') candidate(true,h,w);
+    if (!choices.length) throw new Error('余白を含めた使用部分がロール幅・全長に収まりません。');
+    choices.sort((a,b)=>a.billed-b.billed || a.rolls-b.rolls || Number(a.rotated)-Number(b.rotated));
+    return choices[0];
+  }
+
   function materialCost(row, quantity) {
     const sheetPrice = price(row.price);
+    if (row.mode === 'flat') return {cost:ceilYen(sheetPrice),detail:'見積内で固定（数量変更の影響なし）'};
+    if (row.mode === 'rollManual' || row.mode === 'rollAuto') {
+      const rollLength = positive(row.rollLength, 'ロール全長 (m)');
+      const unitRate = sheetPrice / rollLength;
+      if (row.mode === 'rollManual') {
+        const length = positive(row.manualLength, '実使用長 (m)');
+        if (!['lot','unit'].includes(row.lengthBasis)) throw new Error('使用長の適用単位を選択してください。');
+        const total = row.lengthBasis === 'unit' ? length*quantity : length;
+        return {cost:ceilYen(total*unitRate), detail:displayNumber(total,6)+' m × '+displayNumber(unitRate,4)+' 円/m（'+(row.lengthBasis==='unit'?'製品1個ごと':'製品明細全体で固定')+'）'};
+      }
+      const units = quantity * qty(row.pieces, '製品1個あたりの使用片数');
+      const layout = rollLayout(row,units,rollLength);
+      return {cost:ceilYen(layout.billed*unitRate),detail:
+        (layout.rotated?'90°回転':'回転なし')+'・横'+layout.columns+'片 × '+layout.rows+'列'+
+        (layout.rolls>1?'（'+layout.rolls+'巻に分かれる）':'')+' ｜ 実使用 '+displayNumber(layout.used,6)+' m'+
+        (Number(row.loss)>0?'・ロス込 '+displayNumber(layout.billed,6)+' m':'')+' × '+displayNumber(unitRate,4)+' 円/m',layout};
+    }
     const pieces = row.mode === 'fixed' ? 1 : qty(row.pieces, '製品1個あたりの使用数');
     const units = quantity * pieces;
+    if (row.mode === 'piece') {
+      const pack = qty(row.packQuantity, '購入単位の入数');
+      return {cost:ceilYen(sheetPrice/pack*units), detail:units+' 個 × '+displayNumber(sheetPrice/pack,4)+' 円/個（'+pack+' 個入りを按分）'};
+    }
+    if (row.mode === 'sqm') {
+      const h = positive(row.partH,'使用部分の縦寸法'), w = positive(row.partW,'使用部分の横寸法');
+      const loss = requiredNumber(row.loss,'材料ロス率',{max:95});
+      const area = h*w*units/1000000/(1-loss/100);
+      return {cost:ceilYen(sheetPrice*area),detail:displayNumber(area,6)+' m² × '+displayNumber(sheetPrice,4)+' 円/m²（ロス込）'};
+    }
     if (row.mode === 'area') {
       const sh = positive(row.stockH, '材料の縦寸法'), sw = positive(row.stockW, '材料の横寸法');
       const h = positive(row.partH, '使用部分の縦寸法'), w = positive(row.partW, '使用部分の横寸法');
@@ -110,5 +165,5 @@
     } catch (e) { errors.push(e.message); }
     return result;
   }
-  root.HikariEstimateMath = Object.freeze({ quote, materialCost, operationCost, allocate });
+  root.HikariEstimateMath = Object.freeze({ quote, materialCost, operationCost, allocate, rollLayout });
 })(typeof window !== 'undefined' ? window : globalThis);

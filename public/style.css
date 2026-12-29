@@ -4617,3 +4617,18 @@ input[aria-busy="true"] {
   nav[aria-label="メインメニュー"]{flex-wrap:wrap;gap:1px}
   nav[aria-label="メインメニュー"]>.nav{white-space:nowrap;padding:12px 11px}
 }
+
+/* Ver4.1.1 — material purchase units, retaining the existing portal design. */
+#materialMasterForm .material-kind-fields[hidden],
+#materialMasterForm .material-unit-preview[hidden]{display:none!important}
+#materialMasterForm .material-kind-fields{min-width:0}
+#materialMasterForm .material-unit-preview{
+  margin:-6px 0 0;padding:9px 12px;border:1px solid #cfe4e6;border-radius:9px;
+  background:#eff9fa;color:#24676c;font-size:13px;font-weight:700;overflow-wrap:anywhere
+}
+.material-directory-tags .material-kind-tag{background:#edf6f8;color:#28616b;border:1px solid #cce2e7;border-radius:6px;padding:2px 6px}
+.material-directory-price .material-price-unit{font-weight:500;font-size:11px;color:var(--muted)}
+.material-directory-price .material-unit-rate{color:#25656b;font-weight:700;overflow-wrap:anywhere}
+.estimate-roll-settings{padding:12px;border:1px solid #e2eaf1;border-radius:10px;background:#f8fafc;display:grid;gap:10px;min-width:0}
+.estimate-roll-settings .estimate-note{margin:0}
+.estimate-line-result>span{min-width:0;overflow-wrap:anywhere}

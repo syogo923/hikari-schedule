@@ -1,4 +1,4 @@
-/* Ver4.1.0 – estimate UI, isolated from existing portal data and history. */
+/* Ver4.1.1 – estimate UI, isolated from existing portal data and history. */
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -9,7 +9,10 @@
   const categories = {setup:'段取り・データ制作',process:'加工',other:'その他経費'};
   const bases = {lot:'一式（数量に関係なし）',design:'データ種類ごと',unit:'製品1個ごと'};
   const units = ['分','時間','枚','穴','箇所','回','版','cm²','m²','式','個'];
-  const modes = {area:'面積比で按分',yield:'取り数で按分',sheet:'必要板枚数（切上げ）',fixed:'使用板枚数を指定（固定）'};
+  const modes = {area:'面積比で按分',yield:'取り数で按分',sheet:'必要板枚数（切上げ）',fixed:'使用板枚数を指定（固定）',rollAuto:'ロール長を自動計算',rollManual:'ロール使用長を指定',piece:'個数単価（購入入数で按分）',sqm:'平米単価（手入力）',flat:'固定金額（手入力）'};
+  const modeGroup = mode => ['area','yield','sheet','fixed'].includes(mode)?'board':['rollAuto','rollManual'].includes(mode)?'roll':mode;
+  const allowedModes = kind => kind==='roll'?['rollAuto','rollManual']:kind==='piece'?['piece']:kind==='board'?['area','yield','sheet','fixed']:Object.keys(modes);
+  const modeOptions = r => allowedModes(r.masterKind).map(mode=>[mode,modes[mode]]);
   const defaults = [
     ['データ制作（Illustrator）','setup','design','分'],
     ['機械準備・段取り','setup','lot','分'],
@@ -32,7 +35,7 @@
 
   // Only local IDs: no server credential or sensitive data are stored in browser storage.
   function id(prefix) { return prefix + Date.now().toString(36) + '-' + (++seq).toString(36); }
-  function material() { return {id:id('m'), materialId:'', manualName:'', price:'', stockH:'', stockW:'', partH:'', partW:'', pieces:'1', loss:'0', yield:'', sheets:'', mode:'area', spec:'', colorHex:'', priceDate:'', note:''}; }
+  function material(source) { return {id:id('m'), materialId:'', manualName:'', price:'', stockH:'', stockW:'', partH:source?.partH||'', partW:source?.partW||'', pieces:'1', loss:'0', yield:'', sheets:'', mode:'area', masterKind:'', rollWidth:'', rollLength:'', manualLength:'', lengthBasis:'lot', rotation:'auto', gap:'0', sideMargin:'0', endMargin:'0', packQuantity:'1', spec:'', colorHex:'', priceDate:'', note:''}; }
   function operation() { return {id:id('o'), rateId:'', name:'', category:'process', basis:'unit', unit:'分', amount:'', rate:''}; }
   function product() { return {id:id('p'), name:'', quantity:'1', designs:'1', materials:[material()], operations:[]}; }
   function fresh() { return {client:'',subject:'',date:providers.today(),minimum:'0',overheadRate:'0',margin:'30',rounding:'100',override:'',products:[product()],compareId:'',compareQuantities:'1, 10, 50, 100'}; }
@@ -240,12 +243,33 @@
     const swatch=/^#[0-9a-f]{6}$/i.test(r.colorHex)?'<i class="estimate-color" style="background:'+r.colorHex+'" aria-hidden="true"></i>':'';
     const specs=r.spec?'<p class="estimate-material-spec">'+swatch+esc(r.spec)+(r.priceDate?' ｜ '+esc(r.priceDate)+' 改定':'')+'</p>':'';
     const note=r.note?'<p class="estimate-note estimate-notice">'+esc(r.note)+'</p>':'';
-    const dim=r.mode==='area'?'<div class="estimate-fields estimate-cols-4">'+num('stockH','材料 縦 (mm)',r.stockH,{min:0.000001})+num('stockW','材料 横 (mm)',r.stockW,{min:0.000001})+num('partH','使用部分 縦 (mm)',r.partH,{min:0.000001})+num('partW','使用部分 横 (mm)',r.partW,{min:0.000001})+num('loss','ロス率 (%)',r.loss,{max:95,step:0.1})+'</div>':
-      r.mode==='fixed'?'<div class="estimate-fields estimate-cols-2">'+num('sheets','使用板枚数（固定）',r.sheets,{min:1,max:1000000,step:1})+'<p class="estimate-note">数量を変更してもこの枚数は固定されます。</p></div>':
-      '<div class="estimate-fields estimate-cols-2">'+num('yield','板1枚あたりの取り数',r.yield,{min:1,max:1000000,step:1})+'<p class="estimate-note">'+(r.mode==='sheet'?'不足分は板1枚分の価格で切り上げます。':'必要個数分だけ按分し、残材の利用を想定します。')+'</p></div>';
+    let dim='';
+    const partFields=()=>num('partH','使用部分 縦 (mm)',r.partH,{min:0.000001})+num('partW','使用部分 横 (mm)',r.partW,{min:0.000001});
+    const lossField=()=>num('loss','ロス率 (%)',r.loss,{max:95,step:0.1});
+    const rollLength=()=>num('rollLength','ロール全長 (m)',r.rollLength,{min:0.000001,max:10000000});
+    if(r.mode==='area') dim='<div class="estimate-fields estimate-cols-4">'+num('stockH','材料 縦 (mm)',r.stockH,{min:0.000001})+num('stockW','材料 横 (mm)',r.stockW,{min:0.000001})+partFields()+lossField()+'</div>';
+    else if(r.mode==='fixed') dim='<div class="estimate-fields estimate-cols-2">'+num('sheets','使用板枚数（固定）',r.sheets,{min:1,max:1000000,step:1})+'<p class="estimate-note">数量を変更してもこの枚数は固定されます。</p></div>';
+    else if(r.mode==='yield'||r.mode==='sheet') dim='<div class="estimate-fields estimate-cols-2">'+num('yield','板1枚あたりの取り数',r.yield,{min:1,max:1000000,step:1})+'<p class="estimate-note">'+(r.mode==='sheet'?'不足分は板1枚分の価格で切り上げます。':'必要個数分だけ按分し、残材の利用を想定します。')+'</p></div>';
+    else if(r.mode==='rollAuto') {
+      dim='<div class="estimate-roll-settings"><div class="estimate-fields estimate-cols-2">'+num('rollWidth','ロール幅 (mm)',r.rollWidth,{min:0.000001,max:10000000})+rollLength()+'</div>'+
+        '<div class="estimate-fields estimate-cols-2">'+partFields()+'</div>'+
+        '<div class="estimate-fields estimate-cols-4">'+num('gap','製品間隔 (mm)',r.gap,{max:1000000})+num('sideMargin','左右の余白・片側 (mm)',r.sideMargin,{max:1000000})+num('endMargin','前後の余白・片側 (mm)',r.endMargin,{max:1000000})+lossField()+'</div>'+
+        '<div class="estimate-fields estimate-cols-2">'+select('rotation','配置方向',[['auto','自動：必要長が少ない方'],['normal','回転なし'],['rotated','90°回転']],r.rotation)+'<p class="estimate-note">同一方向の整列配置で比較します。余白・間隔は実際の出力条件を入力してください。</p></div>'+
+        '<p class="estimate-note" id="est-unit-'+r.id+'"></p></div>';
+    } else if(r.mode==='rollManual') {
+      dim='<div class="estimate-roll-settings"><div class="estimate-fields estimate-cols-3">'+rollLength()+num('manualLength','実使用長 (m)',r.manualLength,{min:0.000001,max:10000000})+select('lengthBasis','使用長の適用単位',[['lot','この製品明細全体（固定）'],['unit','製品1個あたり']],r.lengthBasis)+'</div><p class="estimate-note" id="est-unit-'+r.id+'"></p><p class="estimate-note">余白・ロスを含んだ実使用長を指定してください。固定の場合は数量比較でも長さが変わりません。</p></div>';
+    } else if(r.mode==='piece') {
+      dim='<div class="estimate-fields estimate-cols-2">'+num('packQuantity','購入単位の入数 (個)',r.packQuantity,{min:1,max:1000000,step:1})+'<p class="estimate-note" id="est-unit-'+r.id+'"></p></div>';
+    } else if(r.mode==='sqm') {
+      dim='<div class="estimate-fields estimate-cols-3">'+partFields()+lossField()+'</div>';
+    } else if(r.mode==='flat') {
+      dim='<p class="estimate-note">この製品明細全体へ一度だけ加算します。</p>';
+    }
+    const priceLabel=modeGroup(r.mode)==='roll'?'1巻の購入価格 (円)':r.mode==='piece'?'購入単位の価格 (円)':r.mode==='sqm'?'1m²の価格 (円)':r.mode==='flat'?'固定金額 (円)':'板1枚の価格 (円)';
+    const hasPieces=!['fixed','flat','rollManual'].includes(r.mode);
     return '<div class="estimate-line" data-kind="material" data-row="'+r.id+'"><div class="estimate-line-head"><strong>材料 '+(i+1)+'</strong><button type="button" class="text-button estimate-delete" data-est-action="remove-row" aria-label="材料'+(i+1)+'を削除">削除</button></div>'+
       '<div class="estimate-fields estimate-cols-2 estimate-material-picker">'+select('materialId','材料マスタ',materialOptions(r),r.materialId)+'<button class="secondary" type="button" data-est-action="refresh-material"'+(!r.materialId?' disabled':'')+'>マスタ価格を再取得</button></div>'+
-      specs+note+(!r.materialId?'<div class="estimate-fields estimate-cols-2">'+field('manualName','材料名（任意）',r.manualName,{placeholder:'例：支給材・特注材'})+'</div>':'')+'<div class="estimate-fields estimate-cols-3">'+select('mode','計算方法',pair(modes),r.mode)+num('price','板1枚の価格 (円)',r.price)+ (r.mode==='fixed'?'':num('pieces','製品1個あたりの使用片数',r.pieces,{min:1,max:1000000,step:1}))+'</div>'+dim+
+      specs+note+(!r.materialId?'<div class="estimate-fields estimate-cols-2">'+field('manualName','材料名（任意）',r.manualName,{placeholder:'例：支給材・特注材'})+'</div>':'')+'<div class="estimate-fields estimate-cols-3">'+select('mode','計算方法',modeOptions(r),r.mode)+num('price',priceLabel,r.price)+ (!hasPieces?'':num('pieces','製品1個あたりの使用片数',r.pieces,{min:1,max:1000000,step:1}))+'</div>'+dim+
       '<div class="estimate-line-result"><span id="est-detail-'+r.id+'"></span><strong id="est-total-'+r.id+'">—</strong></div></div>';
   }
   function operationOptions(r) {
@@ -286,14 +310,20 @@
     return {p,line,list,row:list?.find(r=>r.id===line?.dataset.row)};
   }
   function applyMaterial(r) {
-    if(!r.materialId) { r.spec='';r.colorHex='';r.priceDate='';r.note=''; return; }
+    if(!r.materialId) { r.masterKind='';r.spec='';r.colorHex='';r.priceDate='';r.note=''; return; }
     const m=providers.materials().find(m=>String(m.id)===r.materialId);
     if(!m) {r.note='マスタから材料を取得できません。入力済みの金額を確認してください。';return;}
     const date=state.date || providers.today();
     const entry=providers.materialPriceAt(m,date);
-    r.price=entry?.price??'';r.stockH=providers.toMm(m.height,m.heightUnit)||'';r.stockW=providers.toMm(m.width,m.widthUnit)||'';
+    const kind=['roll','piece'].includes(m.materialKind)?m.materialKind:'board';
+    r.masterKind=kind;
+    if(!allowedModes(kind).includes(r.mode))r.mode=allowedModes(kind)[0];
+    r.price=entry?.price??'';
+    if(kind==='board') {r.stockH=providers.toMm(m.height,m.heightUnit)||'';r.stockW=providers.toMm(m.width,m.widthUnit)||'';}
+    if(kind==='roll') {r.rollWidth=m.rollWidth??'';r.rollLength=m.rollLength??'';}
+    if(kind==='piece') r.packQuantity=m.packQuantity??'1';
     r.spec=providers.materialLabel(m);r.colorHex=m.colorHex||'';r.priceDate=entry?.effectiveDate||'';
-    r.note=r.priceDate>date?'指定日以前の価格が未登録です。最初の登録価格を表示しています。価格を確認してください。':'取得した価格はこの見積内で保持します。';
+    r.note=r.priceDate>date?'指定日以前に同じ購入単位の価格が未登録です。最初の登録価格を表示しています。価格を確認してください。':'取得した価格はこの見積内で保持します。';
   }
   function applyRate(r) {
     const item=rates.find(x=>x.id===r.rateId);
@@ -322,6 +352,14 @@
     }
     // Clear any stale line outputs when a parent quantity is invalid.
     for(const p of state.products) for(const row of [...p.materials,...p.operations]) if(!result.detail[row.id]) {put('est-total-'+row.id,'—');put('est-detail-'+row.id,'数量・種類数を確認してください。');}
+    for(const p of state.products) for(const r of p.materials) {
+      const group=modeGroup(r.mode);
+      if(group!=='roll'&&group!=='piece')continue;
+      const divisor=Number(group==='roll'?r.rollLength:r.packQuantity);
+      const price=Number(r.price);
+      const valid=String(r.price).trim()!==''&&Number.isFinite(price)&&price>=0&&Number.isFinite(divisor)&&divisor>0;
+      put('est-unit-'+r.id,valid?'換算原価：'+(price/divisor).toLocaleString('ja-JP',{maximumFractionDigits:4})+' 円/'+(group==='roll'?'m':'個'):'購入価格と購入単位を入力してください。');
+    }
     for(const p of result.products) put('est-product-total-'+p.id,result.valid?fmt(p.subtotal):'—');
     $('estimateProductSummary').innerHTML=result.valid?result.products.map(p=>'<div class="estimate-product-summary-row"><strong>'+esc(p.name)+'</strong><span>'+p.quantity.toLocaleString('ja-JP')+' 個</span><dl><div><dt>原価（管理費込）</dt><dd>'+fmt(p.totalCost)+'</dd></div><div><dt>販売金額</dt><dd>'+fmt(p.sale)+'</dd></div><div><dt>平均販売単価</dt><dd>'+fmt(p.sale/p.quantity)+'</dd></div></dl></div>').join(''):'<p class="estimate-note">入力完了後に内訳を表示します。</p>';
     renderComparison();
@@ -418,6 +456,8 @@
       return;
     }
     const {p,row}=getContext(el);
+    // Apply material/mode selections atomically on change, not before their dependent fields.
+    if(row&&['materialId','mode'].includes(k))return;
     if(row)row[k]=el.value;
     else if(p)p[k]=el.value;
     if(p&&k==='name'&&!row) refreshCompareOptions();
@@ -437,7 +477,9 @@
     }
     const {row,p}=getContext(el);
     if(row) {
+      const previousMode=row.mode;
       row[k]=el.value;
+      if(k==='mode'&&!row.materialId&&modeGroup(previousMode)!==modeGroup(row.mode))row.price='';
       if(k==='materialId') {applyMaterial(row);renderProducts();}
       else if(k==='rateId') {applyRate(row);renderProducts();}
       else if(k==='mode'||k==='unit')renderProducts();
@@ -472,7 +514,7 @@
         if(!p)break;
         const a=action==='add-material'?p.materials:p.operations;
         if(a.length>=30){window.alert('明細は各30件まで追加できます。');break;}
-        a.push(action==='add-material'?material():operation());renderProducts();break;
+        a.push(action==='add-material'?material(p.materials.find(r=>Number(r.partH)>0&&Number(r.partW)>0)):operation());renderProducts();break;
       }
       case 'remove-row': if(row){list.splice(list.indexOf(row),1);renderProducts();}break;
       case 'refresh-material': if(row){applyMaterial(row);renderProducts();}break;

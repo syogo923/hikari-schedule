@@ -15,7 +15,7 @@
 
 'use strict';
 
-const PORTAL_VERSION = '4.1.0';
+const PORTAL_VERSION = '4.1.1';
 
 const API = {
   projects: '/api/projects',
@@ -2667,7 +2667,7 @@ async function load({ silent = false } = {}) {
       if (migrationMaterials.length) {
         const migrated = await api(API.materials, {
           method: 'PUT',
-          body: { materials: migrationMaterials }
+          body: { schemaVersion: 2, materials: migrationMaterials }
         });
         S.materials = Array.isArray(migrated.materials)
           ? migrated.materials.map(normalizeMaterial)
@@ -4207,6 +4207,7 @@ function bindDelegatedEvents() {
         switchCalculatorTab('area');
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
+      else if (button.hasAttribute('data-material-estimate')) { switchView('estimate'); window.scrollTo({ top: 0, behavior: 'smooth' }); }
       else if (button.dataset.materialHistory) openMaterialHistory(button.dataset.materialHistory);
       else if (button.dataset.materialFavorite) {
         await toggleMaterialFavorite(button.dataset.materialFavorite);
@@ -4252,31 +4253,68 @@ function todayIsoDate() {
   return fd(new Date());
 }
 
-function normalizeMaterialHistoryEntry(entry = {}) {
+// Legacy materials are boards. The price basis is recorded with each history entry
+// so a price from a different roll length / pack size cannot be silently reused.
+const MATERIAL_KINDS = { board:'板材', roll:'ロール材', piece:'個数材' };
+function materialKind(item) {
+  return Object.hasOwn(MATERIAL_KINDS, item?.materialKind) ? item.materialKind : 'board';
+}
+function materialBasis(item) {
+  const kind = materialKind(item);
+  if (kind === 'roll') return ['roll', Number(item.rollWidth)||0, Number(item.rollLength)||0].join('|');
+  if (kind === 'piece') return ['piece', Number(item.packQuantity)||1].join('|');
+  return 'board';
+}
+function materialBasisLabel(basis) {
+  const [kind, a, b] = String(basis || 'board').split('|');
+  if (kind === 'roll') return '/巻（幅' + a + 'mm × ' + b + 'm）';
+  if (kind === 'piece') return '/購入単位（' + a + '個入り）';
+  return '/枚';
+}
+function materialDimensionsText(item) {
+  const kind = materialKind(item);
+  if (kind === 'roll') return `幅 ${item.rollWidth || '—'}mm × ${item.rollLength || '—'}m`;
+  if (kind === 'piece') return `${item.packQuantity || 1}個入り`;
+  return `${item.height ?? '—'}${item.heightUnit || 'mm'} × ${item.width ?? '—'}${item.widthUnit || 'mm'}`;
+}
+function materialUnitPriceText(item) {
+  const kind = materialKind(item);
+  if (kind === 'roll' && Number(item.rollLength)>0) return yen(Number(item.price)/Number(item.rollLength), 4) + '/m';
+  if (kind === 'piece' && Number(item.packQuantity)>0) return yen(Number(item.price)/Number(item.packQuantity), 4) + '/個';
+  return '';
+}
+function normalizeMaterialHistoryEntry(entry = {}, defaultBasis = 'board') {
   return {
     effectiveDate: safeTrim(entry.effectiveDate) || todayIsoDate(),
     price: Number(entry.price) || 0,
     supplier: safeTrim(entry.supplier),
     reason: safeTrim(entry.reason),
     recordedAt: safeTrim(entry.recordedAt) || new Date().toISOString(),
-    recordedBy: safeTrim(entry.recordedBy)
+    recordedBy: safeTrim(entry.recordedBy),
+    priceBasis: safeTrim(entry.priceBasis) || defaultBasis
   };
 }
 
 function normalizeMaterial(item = {}) {
+  const kind = materialKind(item);
+  const rollWidth = kind === 'roll' && Number.isFinite(Number(item.rollWidth)) && Number(item.rollWidth)>0 ? Number(item.rollWidth) : null;
+  const rollLength = kind === 'roll' && Number.isFinite(Number(item.rollLength)) && Number(item.rollLength)>0 ? Number(item.rollLength) : null;
+  const packQuantity = kind === 'piece' && Number.isSafeInteger(Number(item.packQuantity)) && Number(item.packQuantity)>0 ? Number(item.packQuantity) : 1;
+  const basis = materialBasis({materialKind:kind, rollWidth, rollLength, packQuantity});
   const history = Array.isArray(item.priceHistory)
-    ? item.priceHistory.map(normalizeMaterialHistoryEntry)
+    ? item.priceHistory.map(entry => normalizeMaterialHistoryEntry(entry, basis))
     : [];
   const currentDate = safeTrim(item.effectiveDate) || todayIsoDate();
   const currentPrice = Number(item.price) || 0;
 
-  if (!history.length) {
+  if (!history.some(entry => entry.priceBasis === basis)) {
     history.push(normalizeMaterialHistoryEntry({
       effectiveDate: currentDate,
       price: currentPrice,
       supplier: item.supplier,
       reason: item.changeReason || '既存価格',
-      recordedAt: item.updatedAt || new Date().toISOString()
+      recordedAt: item.updatedAt || new Date().toISOString(),
+      priceBasis: basis
     }));
   }
 
@@ -4285,12 +4323,13 @@ function normalizeMaterial(item = {}) {
     String(a.recordedAt).localeCompare(String(b.recordedAt))
   );
 
-  const latest = history[history.length - 1];
+  const latest = history.filter(entry => entry.priceBasis === basis).at(-1);
   const thickness = item.thickness === null || item.thickness === undefined || item.thickness === ''
     ? null : Number(item.thickness);
 
   return {
     ...item,
+    materialKind:kind, rollWidth, rollLength, packQuantity,
     thickness: Number.isFinite(thickness) && thickness > 0 ? thickness : null,
     color: safeTrim(item.color),
     colorHex: /^#[0-9a-f]{6}$/i.test(String(item.colorHex || '')) ? String(item.colorHex).toLowerCase() : '',
@@ -4307,13 +4346,14 @@ function normalizeMaterial(item = {}) {
 function materialPriceAt(item, targetDate = '') {
   const material = normalizeMaterial(item);
   const date = safeTrim(targetDate) || todayIsoDate();
-  const applicable = material.priceHistory
+  const comparable = material.priceHistory.filter(entry => entry.priceBasis === materialBasis(material));
+  const applicable = comparable
     .filter(entry => entry.effectiveDate <= date)
     .sort((a, b) =>
       String(a.effectiveDate).localeCompare(String(b.effectiveDate)) ||
       String(a.recordedAt).localeCompare(String(b.recordedAt))
     );
-  return applicable.length ? applicable[applicable.length - 1] : material.priceHistory[0];
+  return applicable.length ? applicable[applicable.length - 1] : comparable[0];
 }
 
 function openMaterialHistory(id) {
@@ -4326,7 +4366,7 @@ function openMaterialHistory(id) {
     .map(entry => `<article class="material-history-entry">
       <div class="material-history-date">${esc(entry.effectiveDate)}</div>
       <div class="material-history-main">
-        <strong>${yen(Number(entry.price), 0)}</strong>
+        <strong>${yen(Number(entry.price), 2)} <small>${esc(materialBasisLabel(entry.priceBasis))}</small></strong>
         <p>${entry.supplier ? `仕入先：${esc(entry.supplier)}` : '仕入先：—'}</p>
         <p>${entry.reason ? `理由：${esc(entry.reason)}` : '理由：—'}</p>
       </div>
@@ -4337,7 +4377,7 @@ function openMaterialHistory(id) {
 function updateMaterialPriceFromSelection() {
   const id = $('areaMaterialSelect')?.value || '';
   const item = S.materials.find(material => material.id === id);
-  if (!item) return;
+  if (!item || materialKind(item) !== 'board') return;
   const targetDate = $('materialPriceDate')?.value || todayIsoDate();
   const entry = materialPriceAt(item, targetDate);
   $('materialPrice').value = entry?.price ?? '';
@@ -4482,7 +4522,7 @@ async function saveMaterials() {
 
   const result = await api(API.materials, {
     method: 'PUT',
-    body: { materials }
+    body: { schemaVersion: 2, materials }
   });
 
   S.materials = Array.isArray(result.materials)
@@ -4593,6 +4633,26 @@ function updateMaterialColorPreview({ fromPicker = false, preservePicker = false
   label.textContent = color ? `${color}（見本）` : '色を指定すると見本を表示します';
 }
 
+function updateMaterialKindEditor() {
+  const kind = $('materialMasterKind').value;
+  for (const [key, id] of [['board','materialBoardFields'],['roll','materialRollFields'],['piece','materialPieceFields']]) {
+    const group = $(id);
+    group.hidden = key !== kind;
+    group.querySelectorAll('input,select').forEach(el => { el.disabled = key !== kind; });
+  }
+  $('materialMasterPriceLabel').textContent = kind==='roll' ? '購入価格（円／巻）' : kind==='piece' ? '購入価格（円／購入単位）' : '価格（円／枚）';
+  updateMaterialUnitPreview();
+}
+function updateMaterialUnitPreview() {
+  const priceField = $('materialMasterPrice');
+  const price = Number(priceField.value);
+  const kind = $('materialMasterKind').value;
+  const preview = $('materialUnitPricePreview');
+  const divisor = kind==='roll' ? Number($('materialMasterRollLength').value) : Number($('materialMasterPackQuantity').value);
+  const valid = kind!=='board' && priceField.value!=='' && Number.isFinite(price) && price>=0 && divisor>0 && Number.isFinite(divisor);
+  preview.hidden = !valid;
+  preview.textContent = valid ? '換算原価：' + yen(price/divisor,4) + (kind==='roll'?'/m':'/個') : '';
+}
 function resetMaterialEditor() {
   const form = $('materialMasterForm');
   if (!form) return;
@@ -4602,6 +4662,7 @@ function resetMaterialEditor() {
   $('materialMasterEffectiveDate').value = todayIsoDate();
   if ($('materialEditorTitle')) $('materialEditorTitle').textContent = '材料を登録';
   updateMaterialColorPreview();
+  updateMaterialKindEditor();
 }
 
 function openMaterialEditor(id = '') {
@@ -4615,6 +4676,10 @@ function openMaterialEditor(id = '') {
     $('materialMasterId').value = item.id;
     $('materialMasterName').value = item.name;
     $('materialMasterCategory').value = item.category || '';
+    $('materialMasterKind').value = materialKind(item);
+    $('materialMasterRollWidth').value = item.rollWidth ?? '';
+    $('materialMasterRollLength').value = item.rollLength ?? '';
+    $('materialMasterPackQuantity').value = item.packQuantity || 1;
     $('materialMasterHeight').value = item.height;
     $('materialMasterHeightUnit').value = item.heightUnit;
     $('materialMasterWidth').value = item.width;
@@ -4629,6 +4694,7 @@ function openMaterialEditor(id = '') {
     $('materialEditorTitle').textContent = '材料を編集';
     // Keep a stored custom hex when editing, even if it differs from the color-name preset.
     updateMaterialColorPreview({ preservePicker: true });
+    updateMaterialKindEditor();
   }
   if (!dialog.open) dialog.showModal();
   $('materialMasterName')?.focus();
@@ -4663,7 +4729,7 @@ function materialPickerOptionLabel(item) {
   const name = safeTrim(item.name) || '名称未設定';
   const thickness = Number(item.thickness) > 0 ? `${item.thickness}mm` : '厚み未登録';
   const color = materialColorLabel(item) || '色未登録';
-  return `${name}  ｜ ${thickness}・${color}`;
+  return materialKind(item)==='board' ? `${name} ｜ ${thickness}・${color}` : `${name} ｜ ${MATERIAL_KINDS[materialKind(item)]}・${materialDimensionsText(item)}・${thickness}・${color}`;
 }
 
 function renderAreaSelectedMaterialInfo() {
@@ -4715,8 +4781,13 @@ function renderMaterialMaster() {
   if (select) {
     const current = select.value;
     select.innerHTML = '<option value="">選択しない</option>' +
-      S.materials.map(item => `<option value="${esc(item.id)}">${esc(materialPickerOptionLabel(item))}</option>`).join('');
-    select.value = S.materials.some(item => String(item.id) === current) ? current : '';
+      S.materials.filter(item => materialKind(item)==='board').map(item => `<option value="${esc(item.id)}">${esc(materialPickerOptionLabel(item))}</option>`).join('');
+    select.value = S.materials.some(item => String(item.id) === current && materialKind(item)==='board') ? current : '';
+    if (current && !select.value && S.materials.some(item => String(item.id)===current && materialKind(item)!=='board')) {
+      for (const id of ['materialHeight','materialWidth','materialPrice']) $(id).value='';
+      for (const id of ['areaCostResult','areaCostCeil','materialAreaResult','productAreaResult','areaRatioResult']) $(id).textContent='—';
+      $('materialPriceSource').textContent='ロール材・個数材は見積計算で使用できます。';
+    }
     renderAreaSelectedMaterialInfo();
   }
 
@@ -4746,7 +4817,7 @@ function renderMaterialMaster() {
     if (category && materialCategory(item) !== category) return false;
     if (favoritesOnly && !item.favorite) return false;
     const searchTarget = [
-      item.name, item.category, materialCategory(item), item.supplier,
+      item.name, item.category, materialCategory(item), item.supplier, MATERIAL_KINDS[materialKind(item)], materialDimensionsText(item),
       item.height, item.width, item.heightUnit, item.widthUnit,
       materialThickness(item) === null ? '' : `${materialThickness(item)}t ${materialThickness(item)}mm`,
       item.color, materialColorLabel(item), item.price, item.effectiveDate
@@ -4780,21 +4851,23 @@ function renderMaterialMaster() {
     const color = materialColorLabel(item);
     const knownThickness = materialThickness(item);
     const thickness = knownThickness === null ? '厚み未指定' : `厚み ${esc(knownThickness)}mm`;
-    const dims = `${esc(item.height)}${esc(item.heightUnit)} × ${esc(item.width)}${esc(item.widthUnit)}`;
+    const kind = materialKind(item);
+    const dims = esc(materialDimensionsText(item));
+    const unitPrice = materialUnitPriceText(item);
     return `<article class="material-directory-row">
       <div class="material-directory-primary">
         <button type="button" class="material-favorite-toggle ${item.favorite ? 'is-favorite' : ''}" data-material-favorite="${esc(item.id)}" aria-label="${item.favorite ? 'お気に入りを解除' : 'お気に入りに追加'}：${esc(item.name)}" title="${item.favorite ? 'お気に入りを解除' : 'お気に入りに追加'}" aria-pressed="${item.favorite === true}">★</button>
         ${materialColorSwatchHtml(item)}
         <div class="material-directory-name">
           <strong>${esc(item.name)}</strong>
-          <div class="material-directory-tags"><span class="material-category-tag">${esc(category)}</span><span>${thickness}</span>${color ? `<span>色：${esc(color)}</span>` : '<span>色未指定</span>'}</div>
+          <div class="material-directory-tags"><span class="material-category-tag">${esc(category)}</span><span class="material-kind-tag">${MATERIAL_KINDS[kind]}</span><span>${thickness}</span>${color ? `<span>色：${esc(color)}</span>` : '<span>色未指定</span>'}</div>
         </div>
       </div>
       <div class="material-directory-cell"><span class="material-mobile-label">寸法</span><span>${dims}</span></div>
-      <div class="material-directory-cell material-directory-price"><span class="material-mobile-label">価格・改定日</span><strong>${yen(Number(item.price),0)}</strong><small>${esc(item.effectiveDate || '—')} 改定</small></div>
+      <div class="material-directory-cell material-directory-price"><span class="material-mobile-label">価格・改定日</span><strong>${yen(Number(item.price),2)}<span class="material-price-unit">/${kind==='roll'?'巻':kind==='piece'?'購入単位':'枚'}</span></strong>${unitPrice?`<small class="material-unit-rate">${esc(unitPrice)}</small>`:''}<small>${esc(item.effectiveDate || '—')} 改定</small></div>
       <div class="material-directory-cell"><span class="material-mobile-label">仕入先</span><span>${esc(item.supplier || '—')}</span></div>
       <div class="material-directory-actions">
-        <button type="button" class="secondary" data-material-use="${esc(item.id)}">計算に使う</button>
+        ${kind==='board'?`<button type="button" class="secondary" data-material-use="${esc(item.id)}">計算に使う</button>`:`<button type="button" class="secondary" data-material-estimate title="見積の材料マスタから選択できます">見積へ</button>`}
         <button type="button" class="secondary" data-material-history="${esc(item.id)}">価格履歴 ${item.priceHistory.length}件</button>
         <details class="material-row-menu"><summary aria-label="編集・削除などの操作">···</summary>
           <div class="material-row-menu-content">
@@ -4811,6 +4884,7 @@ function applyMaterial(id) {
   const rawItem = S.materials.find(x => x.id === id);
   if (!rawItem) return;
   const item = normalizeMaterial(rawItem);
+  if (materialKind(item) !== 'board') return;
   $('areaMaterialSelect').value = item.id;
   $('materialHeight').value = item.height;
   $('materialHeightUnit').value = item.heightUnit;
@@ -4875,6 +4949,11 @@ function bindCalculatorEvents() {
     const index = S.materials.findIndex(item => item.id === id);
     const previous = index >= 0 ? normalizeMaterial(S.materials[index]) : null;
     const price = Number($('materialMasterPrice').value);
+    const kind = $('materialMasterKind').value;
+    const rollWidth = kind==='roll' ? Number($('materialMasterRollWidth').value) : null;
+    const rollLength = kind==='roll' ? Number($('materialMasterRollLength').value) : null;
+    const packQuantity = kind==='piece' ? Number($('materialMasterPackQuantity').value) : 1;
+    const basis = materialBasis({materialKind:kind, rollWidth, rollLength, packQuantity});
     const effectiveDate = $('materialMasterEffectiveDate').value;
     const supplier = safeTrim($('materialMasterSupplier').value);
     const reason = safeTrim($('materialMasterChangeReason').value);
@@ -4886,19 +4965,23 @@ function bindCalculatorEvents() {
     if (thicknessRaw && !(thickness > 0)) return toast('厚みは0より大きい数値を入力してください。');
 
     if (!safeTrim($('materialMasterName').value) ||
-        !(Number($('materialMasterHeight').value) > 0) ||
-        !(Number($('materialMasterWidth').value) > 0) ||
-        !(price >= 0) || !effectiveDate) {
+        !Object.hasOwn(MATERIAL_KINDS,kind) ||
+        (kind==='board' && (!(Number($('materialMasterHeight').value)>0) || !(Number($('materialMasterWidth').value)>0))) ||
+        (kind==='roll' && (!(rollWidth>0) || !(rollLength>0) || !Number.isFinite(rollWidth) || !Number.isFinite(rollLength))) ||
+        (kind==='piece' && (!Number.isSafeInteger(packQuantity) || packQuantity<1)) ||
+        $('materialMasterPrice').value==='' || !Number.isFinite(price) || price<0 || !effectiveDate) {
       return toast('材料情報と価格改定日を正しく入力してください。');
     }
 
+    const basisChanged = previous && materialBasis(previous)!==basis;
+    if (basisChanged && !window.confirm('材料区分または購入単位が変更されています。新しい購入単位の価格を確認してください。以前の価格履歴は保持します。保存しますか？')) return;
     const history = previous ? [...previous.priceHistory] : [];
-    const latest = history[history.length - 1];
-    if (!latest || Number(latest.price) !== price || latest.effectiveDate !== effectiveDate ||
+    const latest = history.filter(entry => entry.priceBasis===basis).at(-1);
+    if (basisChanged || !latest || Number(latest.price) !== price || latest.effectiveDate !== effectiveDate ||
         safeTrim(latest.supplier) !== supplier) {
       history.push(normalizeMaterialHistoryEntry({
-        effectiveDate, price, supplier,
-        reason: reason || (previous ? '価格改定' : '新規登録'),
+        effectiveDate, price, supplier, priceBasis:basis,
+        reason: reason || (basisChanged ? '購入単位変更' : previous ? '価格改定' : '新規登録'),
         recordedAt: new Date().toISOString(),
         recordedBy: employeeName(S.actorEmployeeId)
       }));
@@ -4907,10 +4990,11 @@ function bindCalculatorEvents() {
     const item = normalizeMaterial({
       id,
       name: safeTrim($('materialMasterName').value),
-      height: Number($('materialMasterHeight').value),
-      heightUnit: $('materialMasterHeightUnit').value,
-      width: Number($('materialMasterWidth').value),
-      widthUnit: $('materialMasterWidthUnit').value,
+      materialKind:kind, rollWidth, rollLength, packQuantity,
+      height: kind==='board'?Number($('materialMasterHeight').value):kind==='roll'?rollLength:0,
+      heightUnit: kind==='board'?$('materialMasterHeightUnit').value:kind==='roll'?'m':'mm',
+      width: kind==='board'?Number($('materialMasterWidth').value):kind==='roll'?rollWidth:0,
+      widthUnit: kind==='board'?$('materialMasterWidthUnit').value:'mm',
       thickness,
       color,
       colorHex,
@@ -4937,6 +5021,9 @@ function bindCalculatorEvents() {
       toast(`材料マスタの共有保存に失敗しました：${error.message}`);
     }
   };
+  $('materialMasterKind').addEventListener('change', updateMaterialKindEditor);
+  for(const id of ['materialMasterPrice','materialMasterRollLength','materialMasterPackQuantity']) $(id).addEventListener('input', updateMaterialUnitPreview);
+  updateMaterialKindEditor();
   $('cancelMaterialEdit').onclick = () => $('materialEditorDialog')?.close();
   $('materialEditorDialog')?.addEventListener('close', resetMaterialEditor);
   $('materialMasterColor').addEventListener('input', () => updateMaterialColorPreview());
