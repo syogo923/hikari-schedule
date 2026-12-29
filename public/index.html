@@ -11,11 +11,11 @@
   >
   <meta name="theme-color" content="#0d1b3d">
 
-  <title>光ポータル Ver4.0.9 Network Edition</title>
+  <title>光ポータル Ver4.1.0 Network Edition</title>
 
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="/style.css?v=4.0.9-material-picker">
+  <link rel="stylesheet" href="/style.css?v=4.1.0-estimate">
 </head>
 
 <body>
@@ -136,7 +136,7 @@
 
       <div>
         <h1>光ポータル</h1>
-        <p>仕事の見える化・納期共有 <span class="portal-version-inline" data-portal-version>Ver4.0.9</span></p>
+        <p>仕事の見える化・納期共有 <span class="portal-version-inline" data-portal-version>Ver4.1.0</span></p>
       </div>
     </div>
 
@@ -225,6 +225,7 @@
     </button>
 
     <button type="button" class="nav" data-view="calculator">材料費計算</button>
+    <button type="button" class="nav estimate-nav" data-view="estimate">見積計算 <span aria-hidden="true">🔒</span></button>
 
     <button
       type="button"
@@ -544,6 +545,105 @@
     </section>
 
 
+    <!-- Ver4.1.0: 見積計算（認証済みセッションのみ） -->
+    <section id="estimateView" class="view estimate-view">
+      <div class="section-head calculator-head">
+        <div><span class="eyebrow">ESTIMATE</span><h2>見積計算</h2></div>
+        <button type="button" class="secondary" id="estimateLockButton" hidden>ロックする</button>
+      </div>
+      <div id="estimateGate" class="estimate-gate">
+        <form id="estimateLoginForm" class="calculator-card estimate-login" autocomplete="off">
+          <span class="estimate-lock-icon" aria-hidden="true">🔒</span>
+          <h3>見積専用ロック</h3>
+          <p class="muted">見積計算・加工単価マスタを利用するにはパスワードが必要です。</p>
+          <label>見積パスワード
+            <input id="estimatePassword" type="password" autocomplete="current-password" required maxlength="256" spellcheck="false">
+          </label>
+          <button id="estimateUnlockButton" class="primary" type="submit">ロック解除</button>
+          <p id="estimateAuthMessage" class="estimate-auth-message" role="status" aria-live="polite"></p>
+          <button id="estimateAuthRetry" class="text-button" type="button" hidden>接続を再確認</button>
+        </form>
+      </div>
+      <div id="estimateWorkspace" hidden></div>
+      <template id="estimateWorkspaceTemplate">
+        <div class="estimate-tabs">
+          <div class="estimate-tab-list" role="group" aria-label="見積メニュー">
+            <button type="button" class="estimate-tab active" data-est-tab="calc" aria-pressed="true">見積計算</button>
+            <button type="button" class="estimate-tab" data-est-tab="rates" aria-pressed="false">加工単価マスタ</button>
+          </div>
+          <span class="estimate-session-indicator">🔓 解除中・30分無操作でロック</span>
+        </div>
+        <section id="estimateCalcPanel" class="estimate-panel">
+          <div class="estimate-layout">
+            <div class="estimate-entry">
+              <article class="estimate-card">
+                <div class="estimate-card-head"><h3>見積条件</h3><button type="button" class="text-button" data-est-action="reset">入力クリア</button></div>
+                <div class="estimate-fields estimate-cols-2">
+                  <label>得意先<input type="text" list="estimateClientList" autocomplete="off" data-root-field="client" maxlength="100" placeholder="選択または直接入力"><datalist id="estimateClientList"></datalist></label>
+                  <label>件名<input type="text" autocomplete="off" data-root-field="subject" maxlength="120" placeholder="例：船舶用銘板"></label>
+                  <label>見積日<input type="date" autocomplete="off" data-root-field="date"></label>
+                  <label>最低受注金額（円／件）<input type="number" autocomplete="off" data-root-field="minimum" min="0" step="1" max="1000000000000" inputmode="numeric"></label>
+                </div>
+                <p class="estimate-note">試験版：見積の保存は行いません。ロック・再読み込み時に入力内容は消去されます。</p>
+              </article>
+              <div id="estimateProducts" class="estimate-product-list"></div>
+              <button type="button" class="secondary estimate-add-product" data-est-action="add-product">＋ 製品を追加</button>
+              <article class="estimate-card">
+                <div class="estimate-card-head"><h3>利益・諸経費</h3></div>
+                <div class="estimate-fields estimate-cols-2">
+                  <label>管理費率（原価に対して％）<input type="number" autocomplete="off" data-root-field="overheadRate" min="0" max="100" step="0.1" inputmode="decimal"></label>
+                  <label>目標見積利益率（売価に対して％）<input type="number" autocomplete="off" data-root-field="margin" min="0" max="95" step="0.1" inputmode="decimal"></label>
+                  <label>売価の端数処理<select autocomplete="off" data-root-field="rounding"><option value="1">1円単位（切上げ）</option><option value="10">10円単位（切上げ）</option><option value="100">100円単位（切上げ）</option><option value="1000">1,000円単位（切上げ）</option></select></label>
+                  <label>販売価格の手動指定（円／件）<input type="number" autocomplete="off" data-root-field="override" min="0" max="1000000000000" step="1" inputmode="numeric" placeholder="空欄で推奨価格"></label>
+                </div>
+                <p class="estimate-note">管理費を含む原価に対して計算します。加工単価に含まれる経費は二重計上しないでください。利益率の初期値30%は仮設定です。</p>
+              </article>
+              <article class="estimate-card">
+                <div class="estimate-card-head"><h3>数量別価格比較</h3></div>
+                <div class="estimate-fields estimate-cols-2">
+                  <label>対象製品<select id="estimateCompareProduct"></select></label>
+                  <label>比較数量（カンマ区切り）<input id="estimateCompareQuantities" autocomplete="off" type="text" maxlength="80" value="1, 10, 50, 100" placeholder="1, 10, 50, 100"></label>
+                </div>
+                <p class="estimate-note">対象以外の製品・データ種類数・固定費は変更しません。手動売価は使わず推奨価格で比較します。</p>
+                <div id="estimateComparison" class="estimate-comparison"></div>
+              </article>
+            </div>
+            <aside class="estimate-summary" aria-label="計算結果">
+              <div class="estimate-total-card">
+                <span class="estimate-total-label">推奨販売価格（税抜）</span>
+                <strong id="estimateRecommended">—</strong>
+                <span id="estimateMinApplied" class="estimate-light-note"></span>
+                <div class="estimate-total-rule"></div>
+                <dl class="estimate-summary-costs">
+                  <div><dt>材料費</dt><dd id="estimateMaterialTotal">—</dd></div>
+                  <div><dt>段取り・データ制作費</dt><dd id="estimateSetupTotal">—</dd></div>
+                  <div><dt>加工費</dt><dd id="estimateProcessTotal">—</dd></div>
+                  <div><dt>その他経費</dt><dd id="estimateOtherTotal">—</dd></div>
+                  <div><dt>管理費</dt><dd id="estimateOverheadTotal">—</dd></div>
+                  <div class="estimate-cost-total"><dt>見積原価</dt><dd id="estimateCostTotal">—</dd></div>
+                </dl>
+                <div class="estimate-price-result"><span>設定販売価格</span><strong id="estimateSale">—</strong></div>
+                <div class="estimate-profit-grid"><div><span>見積利益</span><strong id="estimateProfit">—</strong></div><div><span>見積利益率</span><strong id="estimateProfitRate">—</strong></div></div>
+                <p id="estimateWarning" class="estimate-sale-warning" role="status" hidden></p>
+              </div>
+              <article class="estimate-card estimate-product-summary">
+                <div class="estimate-card-head"><h3>製品別内訳</h3></div>
+                <div id="estimateProductSummary"></div>
+              </article>
+              <p id="estimateCalcError" class="estimate-calc-error" role="status" aria-live="polite"></p>
+            </aside>
+          </div>
+        </section>
+        <section id="estimateRatesPanel" class="estimate-panel" hidden>
+          <article class="estimate-card">
+            <div class="estimate-card-head estimate-wrap"><div><h3>加工単価マスタ</h3><p class="estimate-note">見積ロック内でのみ取得・編集できる全PC共有マスタ。単価は自社の原価を入力してください。</p></div><div class="estimate-actions"><button type="button" class="secondary" data-est-action="reload-rates">再読み込み</button><button type="button" class="secondary" data-est-action="add-rate">＋ 加工を登録</button><button type="button" class="primary" data-est-action="save-rates">共有保存</button></div></div>
+            <p id="estimateRatesStatus" class="estimate-rates-status" role="status" aria-live="polite"></p>
+            <div id="estimateRateRows" class="estimate-rate-list"></div>
+          </article>
+        </section>
+      </template>
+    </section>
+
     <!-- 材料費計算 -->
     <section id="calculatorView" class="view">
       <div class="section-head calculator-head">
@@ -712,7 +812,7 @@
       <div class="system-admin-shell">
         <div class="system-admin-head">
           <div><span class="eyebrow">SYSTEM MANAGEMENT</span><h2>システム管理</h2><p>光ポータルの共有データとリリース情報を管理します。</p></div>
-          <span class="system-version" data-portal-version>Ver4.0.9</span>
+          <span class="system-version" data-portal-version>Ver4.1.0</span>
         </div>
         <div class="backup-status-card">
           <div><span class="backup-status-label">最終バックアップ</span><strong id="backupLastAt">このPCではまだありません</strong><small id="backupLastName">バックアップはこのPCへ保存されます</small></div>
@@ -727,6 +827,7 @@
         </div>
         <div id="releaseHistoryPanel" class="release-history-panel" hidden>
           <div class="release-history-head"><div><span class="eyebrow">RELEASE NOTES</span><h3>リリース履歴</h3></div></div>
+          <div class="release-entry"><div><strong>Ver4.1.0</strong><span>見積計算・見積専用ロック（試験導入）</span></div><p>材料マスタ連携、複数製品・加工工程・数量別価格比較・見積利益率・最低受注金額。加工単価マスタを認証内で共有し、見積内容は保存しない試験版として追加。</p></div>
           <div class="release-entry"><div><strong>Ver4.0.9</strong><span>面積計算・材料情報の見える化</span></div><p>面積計算で材料マスタを選択すると厚み・色名・色見本を表示。選択肢にも厚みと色を併記し、未登録項目は明示して材料編集へ直接移動できるように改善。</p></div>
           <div class="release-entry"><div><strong>Ver4.0.8</strong><span>材料マスタの一覧・登録UI改善</span></div><p>材料一覧を検索・種類別絞り込み・並べ替え・お気に入り・ページ分割に対応。登録・編集をダイアログ化し、厚み・色名・色見本を追加。価格履歴と全PC共有を継続。</p></div>
           <div class="release-entry"><div><strong>Ver4.0.7</strong><span>更新履歴UI・バージョン管理改善</span></div><p>更新履歴カードを全面整理し、変更項目を読みやすく表示。[object Object]表示を解消し、PORTAL_VERSIONを基準にタイトル・ロゴ下・システム管理のバージョン表示を同期。</p></div>
@@ -737,7 +838,7 @@
           <div class="release-entry"><div><strong>Ver3.7</strong><span>UI・キャラクター演出</span></div><p>当番ねこの掃除演出とキラキラ、るでぃくんのしっぽアニメーションを調整。</p></div>
           <div class="release-entry"><div><strong>Ver3.6</strong><span>当番管理</span></div><p>当番の日付指定・複数日付対応と社内リマインダーの分割表示を強化。</p></div>
         </div>
-        <div class="backup-note"><strong>バックアップについて</strong><p>対象は各PC固有のデータではなく、Netlify上で全PCが共有している案件・マスタ・社内予定・納期データです。どれか1台でバックアップすれば共有データ全体を保存できます。</p></div>
+        <div class="backup-note"><strong>バックアップについて</strong><p>対象は各PC固有のデータではなく、Netlify上で全PCが共有している案件・マスタ・社内予定・納期データです。どれか1台でバックアップすれば対象の共有データを保存できます。見積専用の加工単価マスタは保護領域に保存するため、試験版ではバックアップ・エクスポートの対象外です。</p></div>
       </div>
       <input id="restoreBackupFile" type="file" accept=".json,application/json" hidden>
       <input id="importBackupFile" type="file" accept=".json,application/json" hidden>
@@ -1479,8 +1580,10 @@
     aria-live="polite"
   ></div>
 
+  <script src="/estimate-math.js?v=4.1.0" defer></script>
+  <script src="/estimate.js?v=4.1.0" defer></script>
   <script
-    src="/app.js?v=4.0.9-material-picker"
+    src="/app.js?v=4.1.0-estimate"
     defer
   ></script>
 

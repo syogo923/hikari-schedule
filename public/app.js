@@ -15,7 +15,7 @@
 
 'use strict';
 
-const PORTAL_VERSION = '4.0.9';
+const PORTAL_VERSION = '4.1.0';
 
 const API = {
   projects: '/api/projects',
@@ -3589,6 +3589,7 @@ function switchView(view) {
   if (view === 'history' && !S.historyLoaded) loadHistory();
   if (view === 'home') requestAnimationFrame(() => scrollScheduleToToday());
   if (view === 'calendar') renderCalendar();
+  window.HikariEstimate?.navigate(view === 'estimate');
 }
 
 function bindFixedEvents() {
@@ -4978,6 +4979,14 @@ async function init() {
   loadInternalTools();
   renderMaterialMaster();
   bindCalculatorEvents();
+  window.HikariEstimate?.init({
+    materials: () => S.materials.map(normalizeMaterial),
+    clients: () => S.masters.clients || [],
+    materialPriceAt,
+    materialLabel: materialPickerOptionLabel,
+    toMm,
+    today: todayIsoDate
+  });
   bindFixedEvents();
   bindDelegatedEvents();
   if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
@@ -4995,7 +5004,7 @@ const BACKUP_LAST_NAME_KEY = 'hikariPortal.backupLastName.v1';
 function backupStamp(date = new Date()) { const p=n=>String(n).padStart(2,'0'); return `${date.getFullYear()}-${p(date.getMonth()+1)}-${p(date.getDate())}_${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}`; }
 function downloadJson(data, filename) { const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json;charset=utf-8'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),1000); }
 function renderBackupStatus(){ const at=localStorage.getItem(BACKUP_LAST_AT_KEY), name=localStorage.getItem(BACKUP_LAST_NAME_KEY); if($('backupLastAt')) $('backupLastAt').textContent=at?new Date(at).toLocaleString('ja-JP'):'このPCではまだありません'; if($('backupLastName')) $('backupLastName').textContent=name||'バックアップはこのPCへ保存されます'; }
-async function getBackupBundle(){ return await api(API.backup); }
+async function getBackupBundle(){ const bundle = await api(API.backup); return { ...bundle, portalVersion: PORTAL_VERSION }; }
 async function readBackupFile(file){ if(!file) throw new Error('ファイルを選択してください。'); let parsed; try{parsed=JSON.parse(await file.text());}catch{throw new Error('バックアップファイルを読み取れませんでした。');} if(!parsed||parsed.format!=='hikari-portal-backup'||!parsed.data) throw new Error('光ポータルのバックアップファイルではありません。'); return parsed; }
 function exportScopedBundle(bundle,scope){ if(scope==='all') return bundle; const keys={projects:['projects','projectHistory','projectState'],masters:['masters'],schedules:['schedules'],deadlines:['deadlines'],materials:['materials']}[scope]||[]; return {...bundle,exportScope:scope,data:Object.fromEntries(keys.filter(k=>Object.prototype.hasOwnProperty.call(bundle.data,k)).map(k=>[k,bundle.data[k]]))}; }
 function bindBackupCenterEvents(){
