@@ -1,5 +1,5 @@
-const CACHE='hikari-portal-v4-1-1';
-const ASSETS=['/','/index.html','/style.css?v=4.1.1-roll','/app.js?v=4.1.1-roll','/estimate-math.js?v=4.1.1','/estimate.js?v=4.1.1','/manifest.webmanifest','/icons/icon-192.png','/icons/icon-512.png'];
+const CACHE='hikari-portal-v4-1-2';
+const ASSETS=['/','/index.html','/style.css?v=4.1.2','/app.js?v=4.1.2','/estimate-math.js?v=4.1.2','/estimate.js?v=4.1.2','/manifest.webmanifest','/icons/icon-192.png','/icons/icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('hikari-portal-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{

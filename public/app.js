@@ -15,7 +15,7 @@
 
 'use strict';
 
-const PORTAL_VERSION = '4.1.1';
+const PORTAL_VERSION = '4.1.2';
 
 const API = {
   projects: '/api/projects',
